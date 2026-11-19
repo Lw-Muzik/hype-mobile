@@ -18,6 +18,11 @@
     <!-- Phone Link: hold a WifiManager.MulticastLock so inbound mDNS queries
          keep arriving while the phone is backgrounded (NsdManager advertising). -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+    <!-- The two Wi-Fi permissions above make Play treat android.hardware.wifi as
+         a REQUIRED feature (implied), hiding the app from devices without it
+         (Play Console pre-review issue). Phone Link is an extra, not core, so
+         declare it optional. -->
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
     <!-- Scan the desktop's QR to link across networks (mobile_scanner). -->
     <uses-permission android:name="android.permission.CAMERA"/>
     <!--    bluetooth permissions-->

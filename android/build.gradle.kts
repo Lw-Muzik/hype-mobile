@@ -24,7 +24,14 @@ subprojects {
     afterEvaluate {
         extensions.findByName("android")?.let { ext ->
             val android = ext as com.android.build.gradle.BaseExtension
-            val current = android.compileSdkVersion?.removePrefix("android-")?.toIntOrNull()
+            // AGP 9 reports minor-versioned platforms as "android-37.0"; take the
+            // major part, or a plugin that already compiles against 37 parses to
+            // null here and gets forced down to 36 (missing Android 17 symbols).
+            val current =
+                android.compileSdkVersion
+                    ?.removePrefix("android-")
+                    ?.substringBefore('.')
+                    ?.toIntOrNull()
             if (current == null || current < 34) {
                 android.compileSdkVersion(36)
             }

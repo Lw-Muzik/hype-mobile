@@ -25,9 +25,21 @@ if (keystorePropertiesFile.exists()) {
 
 val onnxRuntimeDir = layout.buildDirectory.dir("onnxruntime")
 
+// Kotlin 2.4 made the old `android { kotlinOptions { jvmTarget = ... } }` an
+// error; the compilerOptions DSL is the replacement. Keep in step with
+// compileOptions below.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+    }
+}
+
 android {
     namespace = "x.a.zix"
-    compileSdk = flutter.compileSdkVersion
+    // permission_handler_android 14.x compiles against API 37 and its AAR
+    // metadata makes the app do the same; Flutter 3.50 still defaults to 36.
+    // compileSdk only widens the API surface, targetSdk/minSdk are unchanged.
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     // Pin to NDK r28+, which links native libs with 16 KB page alignment by
     // default (required for Android 15+ / 16 KB-page devices). Leaving this as
     // flutter.ndkVersion can resolve to an older NDK that produces 4 KB-aligned
@@ -37,10 +49,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_11.toString()
     }
 
     sourceSets {
@@ -80,7 +88,7 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        versionCode = 38
+        versionCode = 40
         versionName = flutter.versionName
         manifestPlaceholders["appAuthRedirectScheme"] = "x.a.zix"
 
