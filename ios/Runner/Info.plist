@@ -95,6 +95,8 @@
 	<string>Hype Muzik uses the local network to stream your music to the HypeMuzik desktop app on the same Wi‑Fi.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Hype Muzik needs microphone access for audio visualization features.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Hype Muzik saves your recap picture to your photos when you ask it to.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Hype Muzik needs photo library access to save and select album artwork.</string>
 	<key>UIApplicationSceneManifest</key>

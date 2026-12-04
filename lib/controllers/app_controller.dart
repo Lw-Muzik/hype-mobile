@@ -45,6 +45,7 @@ import '../services/cloud_auth_service.dart';
 import '../services/connect/remote/connect_ui_host.dart';
 import '../services/connect/remote/connect_play_router.dart';
 import '../services/cloud_cache_service.dart';
+import '../services/history/play_recorder.dart';
 import '../services/cloud_metadata_service.dart';
 import '../services/google_drive_service.dart';
 import '../services/dropbox_service.dart';
@@ -2037,7 +2038,10 @@ class AppController with ChangeNotifier implements StationSink {
     // The ticker only runs while playing, so without this a pause followed by a
     // swipe-kill loses up to its whole interval. The store debounces, so this
     // costs one write.
-    _handler.onPaused = _saveSession;
+    _handler.onPaused = () {
+      _checkpointHistory();
+      _saveSession();
+    };
     // What reaches the app from outside is judged by the gate; it asks for the
     // modes the app keeps.
     final remote = _remote;
@@ -3195,29 +3199,55 @@ class AppController with ChangeNotifier implements StationSink {
 
   // ---- Listening history ----
 
-  /// The track being listened to right now, and when it started.
-  ///
-  /// Held so the *outgoing* track's event can be written when the next one
-  /// begins: how long something played is only known once it stops.
-  int? _markedSongId;
-  int _markedStartSec = 0;
-  int _markedDurationMs = 0;
+  /// Counts the time actually heard and writes the history rows.
+  late final PlayRecorder _history = PlayRecorder(() => libraryRepo);
 
-  /// The most recent position seen on the player.
-  ///
-  /// Sampled rather than read at flush time because the gapless path notices a
-  /// track change only *after* the player has moved on, by which point the
-  /// position has already reset to zero — and an outgoing track that reports
-  /// zero looks like a track abandoned instantly.
-  int _lastPositionMs = 0;
+  /// The song the history is counting, for its play count.
+  int? _markedSongId;
   StreamSubscription<Duration>? _positionSampleSub;
 
-  /// Keeps [_lastPositionMs] current. Assigns an int and nothing else — no
-  /// notify, no disk — so this costs the same as the progress bar's own listen.
+  /// Where the current track has got to. During a crossfade that is the
+  /// incoming player, not the one still fading out.
+  int get _trackPositionMs =>
+      handler.currentTrackPlayer.position.inMilliseconds;
+
+  /// The audio source [player] is on, null when it has none.
+  static Object? _sourceOf(AudioPlayer player) {
+    final state = player.sequenceState;
+    final index = state.currentIndex;
+    if (index == null || index < 0 || index >= state.sequence.length) {
+      return null;
+    }
+    return state.sequence[index];
+  }
+
+  /// Saves what has been heard of the current track without closing it.
+  void _checkpointHistory() {
+    if (_markedSongId == null) return;
+    _history.checkpoint(
+      livePositionMs: _trackPositionMs,
+      source: _sourceOf(handler.currentTrackPlayer),
+    );
+  }
+
+  /// Feeds [_history] on every position tick. In memory, bar a write every half
+  /// minute and at the end of a track — so this costs about what the progress
+  /// bar's own listen does.
   void _bindPositionSampling() {
     _positionSampleSub?.cancel();
+    _history.rebase();
     _positionSampleSub = handler.player.positionStream.listen(
-      (position) => _lastPositionMs = position.inMilliseconds,
+      (_) {
+        // Repeat-all over a single song loops it just as repeat-one does.
+        final startedOver = _history.sample(
+          _trackPositionMs,
+          repeating: handler.loopMode == LoopMode.one ||
+              (handler.loopMode == LoopMode.all && songs.length == 1),
+          source: _sourceOf(handler.currentTrackPlayer),
+        );
+        final id = _markedSongId;
+        if (startedOver && id != null) _incrementPlayCount(id);
+      },
       onError: (Object _) {},
     );
   }
@@ -3230,7 +3260,10 @@ class AppController with ChangeNotifier implements StationSink {
   /// and any feature built on that history quietly described somebody else's
   /// listening. Same shape as the radio top-up that was wired to one of three
   /// paths; the fix is the same, one method all three call.
-  void _onTrackStarted(int index) {
+  ///
+  /// [outgoing] is the source still playing when the change was announced ahead
+  /// of the load; null when the player has already moved on.
+  void _onTrackStarted(int index, {Object? outgoing}) {
     if (index < 0 || index >= songs.length) return;
     _flushPlayEvent();
     final song = songs[index];
@@ -3246,38 +3279,31 @@ class AppController with ChangeNotifier implements StationSink {
         libraryRepo?.rememberStreamed(streamed) ?? Future<void>.value(),
       );
     }
+    _beginHistory(song, outgoing: outgoing);
+  }
+
+  /// Starts counting [song]. [resume] carries on the listen it was left on.
+  void _beginHistory(SongModel song, {Object? outgoing, bool resume = false}) {
     _markedSongId = song.id;
-    _markedDurationMs = song.duration ?? 0;
-    _markedStartSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    _lastPositionMs = 0;
+    _history.begin(
+      songId: song.id,
+      durationMs: song.duration ?? 0,
+      title: song.title,
+      artist: song.artist,
+      // Streamed and cloud songs carry their cover's address as the album.
+      artworkUrl: (song.album?.startsWith('http') ?? false) ? song.album : null,
+      outgoing: outgoing,
+      resume: resume,
+    );
   }
 
   /// Writes the outgoing track's listening event, if there is one.
-  ///
-  /// A track that played almost all the way through counts as completed even if
-  /// the last moment was a skip: the difference between finishing something and
-  /// leaving in the final seconds is not a difference in taste.
   void _flushPlayEvent() {
-    final songId = _markedSongId;
-    if (songId == null) return;
+    if (_markedSongId == null) return;
     _markedSongId = null;
-
-    // The setter path still has the outgoing track loaded, so the live position
-    // is the better answer there; the gapless path has already reset it, so the
-    // sample is. Whichever is larger is the one that saw more of the track.
-    final live = handler.player.position.inMilliseconds;
-    final played = live > _lastPositionMs ? live : _lastPositionMs;
-    final completed =
-        _markedDurationMs > 0 && played >= _markedDurationMs * 0.95;
-
-    unawaited(
-      libraryRepo?.recordPlayEvent(
-            songId: songId,
-            atSec: _markedStartSec,
-            msPlayed: played,
-            completed: completed,
-          ) ??
-          Future<void>.value(),
+    _history.finish(
+      livePositionMs: _trackPositionMs,
+      source: _sourceOf(handler.currentTrackPlayer),
     );
   }
 
@@ -3988,8 +4014,8 @@ class AppController with ChangeNotifier implements StationSink {
   Future<void> flushSession() async {
     // The track playing when the app is backgrounded may never get a "next
     // track" to be flushed by, and a process that is killed never reaches any
-    // teardown. This is the last honest moment to record what was heard.
-    _flushPlayEvent();
+    // teardown. Saved, not closed: it usually carries on playing.
+    _checkpointHistory();
     _saveSession();
     await PlaybackSessionStore.instance.flush();
   }
@@ -4047,6 +4073,7 @@ class AppController with ChangeNotifier implements StationSink {
     // decide they are the one doing the restoring.
     _pendingResume = null;
     if (songs.isEmpty) return;
+    final index = _songId;
 
     // One request, for the track being resumed. The rest of the queue is
     // refreshed as each becomes current — reopening the app should not cost a
@@ -4072,6 +4099,14 @@ class AppController with ChangeNotifier implements StationSink {
         initialPosition: position,
         autoPlay: false,
       );
+    }
+    // Loaded without being announced, so the history starts here. Not a new
+    // play for the count: it is the one that was interrupted.
+    if (_songId == index &&
+        index < songs.length &&
+        _markedSongId == null &&
+        _sourceOf(handler.player) != null) {
+      _beginHistory(songs[index], resume: true);
     }
   }
 
@@ -4425,6 +4460,12 @@ class AppController with ChangeNotifier implements StationSink {
   }
 
   set songId(int id) {
+    // A change made here is announced before it is loaded, so what is playing
+    // now still belongs to the old track. Except when the track chosen is the
+    // one a queued player is already on, which is only rewound.
+    final player = handler.currentTrackPlayer;
+    final rewinds = id == _songId && player.audioSources.length > 1;
+    final outgoing = rewinds ? null : _sourceOf(player);
     _songId = id;
     _crossfadeFailedIdx = -1; // new track — allow crossfade again
     // Every ordinary track change funnels through here — the skip buttons, a
@@ -4439,7 +4480,7 @@ class AppController with ChangeNotifier implements StationSink {
     // notifyListeners, so the track change is one synchronous rebuild pass
     // instead of the previous 2-3 (setter + play-count).
     if (songs.isNotEmpty && id >= 0 && id < songs.length) {
-      _onTrackStarted(id);
+      _onTrackStarted(id, outgoing: outgoing);
     }
     _saveSession();
     notifyListeners();

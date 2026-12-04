@@ -34,7 +34,13 @@ import '../../services/mixes/mix_playback.dart';
 import '../../services/ytmusic/yt_models.dart';
 import '../../services/ytmusic/yt_repository.dart';
 import '../../services/radio/library_station.dart';
+import '../../helpers/audio_handler.dart';
+import '../../services/recap/recap.dart';
+import '../../services/recap/recap_audio.dart';
+import '../../services/recap/recap_loader.dart';
 import '../../themes/ember.dart';
+import '../recap/recap_card.dart';
+import '../recap/recap_page.dart';
 import '../discover/widgets/yt_widgets.dart';
 import '../discover/yt_open.dart';
 import 'mix_playlist_page.dart';
@@ -106,6 +112,36 @@ class _HomeSurfaceState extends State<HomeSurface> with WidgetsBindingObserver {
   /// YouTube Music playlists for the tastes the mixes were built from.
   List<ExploreItem> _forYou = const [];
   bool _loaded = false;
+
+  /// The year in review, in its season and once there is enough to review.
+  Recap? _recap;
+
+  /// On its own, so that nothing else waits for a year of history to be added
+  /// up, and a failure costs only the card.
+  Future<void> _loadRecap() async {
+    try {
+      final recap = await loadSeasonalRecap(_repo);
+      if (mounted) setState(() => _recap = recap);
+    } catch (e) {
+      debugPrint('Recap not built: $e');
+    }
+  }
+
+  void _openRecap(Recap recap) {
+    // Made once, here: the route's builder can run again.
+    final soundtrack = recapSoundtrack(
+      handler: context.read<HypeAudioHandler>(),
+      repo: _repo,
+      cache: context.read<AppController>().cloudCache,
+    );
+    // The root navigator: the recap covers the mini player too.
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => RecapPage(recap: recap, soundtrack: soundtrack),
+      ),
+    );
+  }
 
   LibraryRepository get _repo => context.read<LibraryRepository>();
 
@@ -196,6 +232,7 @@ class _HomeSurfaceState extends State<HomeSurface> with WidgetsBindingObserver {
   }
 
   Future<void> _load({bool force = false}) async {
+    _loadRecap();
     final service = _mixService!;
     final mixes = await service.mixes(force: force);
     final recent = await _repo.mostPlayed(limit: 12);
@@ -232,8 +269,11 @@ class _HomeSurfaceState extends State<HomeSurface> with WidgetsBindingObserver {
     final controller = context.watch<AppController>();
     final daypart = Daypart.of(DateTime.now());
 
+    final recap = _recap;
     final shelves = <Widget>[
       _greeting(daypart),
+      if (recap != null)
+        RecapCard(recap: recap, onTap: () => _openRecap(recap)),
       if (_mixes.isNotEmpty)
         MixShelf(
           title: 'MADE FOR YOU',
@@ -271,8 +311,9 @@ class _HomeSurfaceState extends State<HomeSurface> with WidgetsBindingObserver {
     ];
 
     // Only the greeting: the library is empty or still scanning. Say so once,
-    // rather than stacking four empty shelves.
-    final isBare = shelves.length == 1;
+    // rather than stacking four empty shelves. The recap card doesn't count:
+    // it can outlive the songs it was made from.
+    final isBare = shelves.length == (recap == null ? 1 : 2);
 
     return RefreshIndicator(
       color: Ember.accent,

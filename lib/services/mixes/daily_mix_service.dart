@@ -15,6 +15,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 
+import '../../data/library_database.dart' show kTasteWindowDays;
 import '../../data/library_repository.dart';
 import '../../models/cloud_file.dart';
 import '../lyrics/lrclib_resolver.dart'
@@ -168,12 +169,16 @@ class DailyMixService {
       return const [];
     }
 
-    // Two small aggregate queries rather than one per track.
-    final stats = await _repo.playStats();
-    final hours = await _repo.playHours();
-    final streamedStats = await _repo.playStatsFor({
-      for (final t in streamed) t.songId: t.durationMs,
-    });
+    // Two small aggregate queries rather than one per track. The history goes
+    // back further than taste should, so ask only about the recent part.
+    final since = moment.millisecondsSinceEpoch ~/ 1000 -
+        kTasteWindowDays * Duration.secondsPerDay;
+    final stats = await _repo.playStats(sinceSec: since);
+    final hours = await _repo.playHours(sinceSec: since);
+    final streamedStats = await _repo.playStatsFor(
+      {for (final t in streamed) t.songId: t.durationMs},
+      sinceSec: since,
+    );
 
     final byKey = {for (final song in songs) song.id.toString(): song};
     final refs = <String, MixTrackRef>{};

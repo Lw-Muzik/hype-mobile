@@ -651,7 +651,7 @@ import AVFoundation
         case "shareText":
             presentShareSheet(items: [args?["text"] as? String ?? ""], result: result)
 
-        case "shareAudio":
+        case "shareAudio", "shareImage":
             guard let path = args?["filePath"] as? String,
                   FileManager.default.fileExists(atPath: path) else {
                 result(false)

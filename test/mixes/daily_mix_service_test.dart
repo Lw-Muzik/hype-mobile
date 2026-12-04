@@ -57,6 +57,11 @@ void main() {
   }
 
   final afternoon = DateTime(2026, 8, 26, 14);
+
+  /// [days] before [afternoon], as the history stamps it. Mixes only learn from
+  /// recent listening, so fixtures have to sit near the test's "now".
+  int daysBefore(int days) =>
+      afternoon.millisecondsSinceEpoch ~/ 1000 - days * 86400;
   final evening = DateTime(2026, 8, 26, 19);
 
   test('an empty library produces no mixes', () async {
@@ -376,7 +381,7 @@ void main() {
         for (var i = 0; i < times; i++) {
           await repo.recordPlayEvent(
             songId: songId,
-            atSec: 1700000000 + songId * 100 + i,
+            atSec: daysBefore(30) + songId * 100 + i,
             msPlayed: 195000,
             completed: true,
           );
@@ -413,6 +418,33 @@ void main() {
         expect(ids.any((id) => id.startsWith('r110')), isTrue);
         expect(mix.length, greaterThanOrEqualTo(20),
             reason: 'a mix is a playlist, not a song');
+      });
+
+      test('songs loved long ago no longer seed the radio', () async {
+        await insertTaste('Afrobeat', 100, count: 30);
+        // Played far more, but all of it before the taste window.
+        for (var i = 0; i < 20; i++) {
+          await repo.recordPlayEvent(
+            songId: 120,
+            atSec: daysBefore(kTasteWindowDays + 10) + i,
+            msPlayed: 195000,
+            completed: true,
+          );
+        }
+        await playThrough(105, 3);
+        await playThrough(110, 2);
+        final seeds = <String>[];
+        final service = DailyMixService(
+          repo,
+          youTubeRadio: (seed) async {
+            seeds.add(seed.key);
+            return [for (var i = 0; i < 20; i++) radioTrack('s${seed.key}-$i')];
+          },
+        );
+
+        await service.mixes(now: afternoon);
+        expect(seeds, containsAll(['105', '110']));
+        expect(seeds, isNot(contains('120')));
       });
 
       test('radio picks by other artists still join the taste', () async {
@@ -498,7 +530,9 @@ void main() {
     });
 
     group('streamed listening counts as the user\'s own', () {
-      var nextSec = 1700000000;
+      late int nextSec;
+      setUp(() => nextSec = daysBefore(30));
+
       Future<StreamedTrack> streamedPlay(
         String videoId, {
         required String artist,
@@ -600,6 +634,21 @@ void main() {
         expect(mix.tracks.first.track!.videoId, 't1');
         expect(mix.tracks.where((t) => t.track?.videoId == 't1'), hasLength(1));
         expect(mix.length, MixRules.tracksPerMix);
+      });
+
+      test('listening from before the taste window no longer counts', () async {
+        nextSec = daysBefore(kTasteWindowDays + 1);
+        await streamedPlay('o1', artist: 'Long ago', plays: 4);
+        var called = false;
+        final service = DailyMixService(
+          repo,
+          youTubeRadio: (_) async {
+            called = true;
+            return [for (var i = 0; i < 30; i++) related('o-$i')];
+          },
+        );
+        expect(await service.mixes(now: afternoon), isEmpty);
+        expect(called, isFalse);
       });
 
       test('streams the user skipped do not count as listening', () async {

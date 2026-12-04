@@ -173,6 +173,17 @@
         <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="hype_news" />
         <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_stat_hype" />
         <meta-data android:name="com.google.firebase.messaging.default_notification_color" android:resource="@color/hype_notification_color" />
+        <!-- Lets the share sheet read the year recap picture. Nothing else is
+             exposed: see res/xml/share_paths.xml. -->
+        <provider
+            android:name=".ShareFileProvider"
+            android:authorities="${applicationId}.share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/share_paths" />
+        </provider>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data android:name="flutterEmbedding" android:value="2" />

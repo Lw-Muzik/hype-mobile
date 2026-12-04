@@ -1744,6 +1744,31 @@ public class MainActivity extends AudioServiceFragmentActivity {
                             result.success(true);
                             break;
                         }
+                        // A picture the app drew itself, in cache/recap.
+                        case "shareImage": {
+                            String imagePath = call.argument("filePath");
+                            File imageFile = imagePath == null ? null : new File(imagePath);
+                            if (imageFile == null || !imageFile.isFile()) {
+                                result.success(false);
+                                break;
+                            }
+                            Uri imageUri;
+                            try {
+                                imageUri = androidx.core.content.FileProvider.getUriForFile(
+                                        MainActivity.this, getPackageName() + ".share", imageFile);
+                            } catch (IllegalArgumentException e) {
+                                result.success(false);
+                                break;
+                            }
+                            Intent sendImage = new Intent(Intent.ACTION_SEND);
+                            sendImage.setType("image/png");
+                            sendImage.putExtra(Intent.EXTRA_STREAM, imageUri);
+                            sendImage.setClipData(ClipData.newRawUri("", imageUri));
+                            sendImage.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            startActivity(Intent.createChooser(sendImage, null));
+                            result.success(true);
+                            break;
+                        }
 
                         // ==================== Lyrics ====================
                         case "readLyrics": {

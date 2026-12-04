@@ -7,11 +7,18 @@ import 'package:path_provider/path_provider.dart';
 
 part 'library_database.g.dart';
 
-/// How long a listening event is worth keeping.
+/// How long a listening event is kept.
 ///
-/// Long enough to see a season's habits, short enough that the log stays small
-/// and that taste from last year stops colouring today's mixes.
-const int kPlayEventRetentionDays = 90;
+/// A calendar year plus a month to look back on it: the year recap needs
+/// January's listening still to be there in December, and through the January
+/// after. Roughly a hundred bytes a play, so a heavy year is a few megabytes.
+const int kPlayEventRetentionDays = 400;
+
+/// How much of that history Daily Mixes may learn from.
+///
+/// Shorter than the retention on purpose: taste from last season should not
+/// colour today's mixes.
+const int kTasteWindowDays = 90;
 
 /// How far through a track counts as having listened to it.
 ///
@@ -82,8 +89,9 @@ class Songs extends Table {
 /// a single insert and every one of those answers derives from it: play counts,
 /// skip rate, an hour-of-day histogram.
 ///
-/// Pruned to [kPlayEventRetentionDays]; taste from three months ago is not
-/// taste today, and an unbounded log on a phone is a bug waiting to happen.
+/// Pruned to [kPlayEventRetentionDays], because an unbounded log on a phone is
+/// a bug waiting to happen. Queries about *taste* look back only
+/// [kTasteWindowDays].
 class PlayEvents extends Table {
   IntColumn get id => integer().autoIncrement()();
 

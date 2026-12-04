@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The only files another app may be handed through ShareFileProvider. -->
+<paths>
+    <cache-path name="recap" path="recap/" />
+</paths>

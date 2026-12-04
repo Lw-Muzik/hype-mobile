@@ -720,6 +720,11 @@ class Channel {
   static Future<bool> shareAudio(String filePath) =>
       _invokeRequired<bool>("shareAudio", false, {"filePath": filePath});
 
+  /// Opens the system share sheet with a PNG the app drew. On Android it must
+  /// be inside the cache's `recap` folder, the only one shared.
+  static Future<bool> shareImage(String filePath) =>
+      _invokeRequired<bool>("shareImage", false, {"filePath": filePath});
+
   /// Triggers Android MediaStore re-scan for the given file path.
   /// Call after writing tags so queries return updated metadata.
   static Future<void> scanMediaFile(String filePath) async {

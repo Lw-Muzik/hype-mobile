@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' show min;
 
 import 'package:drift/drift.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:on_audio_query/on_audio_query.dart';
 
 import 'library_database.dart';
+import 'play_history.dart';
 import 'streamed_track.dart';
 
 /// Field a song list is ordered by. Values map to indexed columns.
@@ -586,33 +588,187 @@ class LibraryRepository {
   /// One insert per track change. [msPlayed] of zero is meaningful — it means
   /// the track was started and left at once, the strongest negative signal
   /// there is — so it is recorded rather than skipped.
-  Future<void> recordPlayEvent({
+  ///
+  /// Returns the new row's id, for [updatePlayEvent].
+  Future<int> recordPlayEvent({
     required int songId,
     required int atSec,
     required int msPlayed,
     required bool completed,
   }) =>
-      _db.customStatement(
+      _db.customInsert(
         'INSERT INTO play_events (song_id, at_sec, ms_played, completed) '
         'VALUES (?, ?, ?, ?)',
-        [songId, atSec, msPlayed, completed ? 1 : 0],
+        variables: [
+          Variable<int>(songId),
+          Variable<int>(atSec),
+          Variable<int>(msPlayed),
+          Variable<int>(completed ? 1 : 0),
+        ],
       );
 
-  /// Drops history older than [kPlayEventRetentionDays].
+  /// The song's latest play, if it was left unfinished.
+  Future<({int id, int msPlayed})?> unfinishedPlay(int songId) async {
+    final row = await _db.customSelect(
+      'SELECT id, ms_played, completed FROM play_events '
+      'WHERE song_id = ? ORDER BY id DESC LIMIT 1',
+      variables: [Variable<int>(songId)],
+    ).getSingleOrNull();
+    if (row == null || (row.data['completed'] as num?)?.toInt() == 1) {
+      return null;
+    }
+    return (
+      id: row.data['id'] as int,
+      msPlayed: (row.data['ms_played'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  /// Moves a play that was saved part way on to where it has got to.
+  Future<void> updatePlayEvent(
+    int id, {
+    required int msPlayed,
+    required bool completed,
+  }) =>
+      _db.customStatement(
+        'UPDATE play_events SET ms_played = ?, completed = ? WHERE id = ?',
+        [msPlayed, completed ? 1 : 0, id],
+      );
+
+  /// Drops history older than [kPlayEventRetentionDays], and the remembered
+  /// names ([rememberPlayed]) that nothing refers to any more.
   ///
   /// [nowSec] is passed rather than read so the caller owns the clock and this
   /// stays testable.
-  Future<void> prunePlayEvents(int nowSec) => _db.customStatement(
-        'DELETE FROM play_events WHERE at_sec < ?',
-        [nowSec - kPlayEventRetentionDays * 86400],
+  Future<void> prunePlayEvents(int nowSec) async {
+    await _db.customStatement(
+      'DELETE FROM play_events WHERE at_sec < ?',
+      [nowSec - kPlayEventRetentionDays * 86400],
+    );
+    await _db.customStatement(
+      'DELETE FROM library_meta WHERE substr(key, 1, 4) = ? '
+      'AND CAST(substr(key, 5) AS INTEGER) NOT IN '
+      '(SELECT song_id FROM play_events)',
+      [_playedKey],
+    );
+  }
+
+  static const _playedKey = 'trk:';
+
+  /// Notes what a song id stood for when it was played.
+  ///
+  /// The history holds only ids, and an id can outlive what it named: a file
+  /// deleted, a drive unlinked, a stream the catalogue never kept.
+  Future<void> rememberPlayed({
+    required int songId,
+    required String title,
+    String? artist,
+    String? artworkUrl,
+    int durationMs = 0,
+  }) =>
+      metaSet(
+        '$_playedKey$songId',
+        jsonEncode({
+          't': title,
+          'a': ?artist,
+          'th': ?artworkUrl,
+          'd': durationMs,
+        }),
       );
+
+  /// History from [fromSec] up to but not including [toSec], oldest first.
+  Future<List<PlayRecord>> playRecords({
+    required int fromSec,
+    required int toSec,
+  }) async {
+    final rows = await _db.customSelect(
+      'SELECT song_id, at_sec, ms_played, completed FROM play_events '
+      'WHERE at_sec >= ? AND at_sec < ? ORDER BY at_sec',
+      variables: [Variable<int>(fromSec), Variable<int>(toSec)],
+    ).get();
+    return [
+      for (final row in rows)
+        PlayRecord(
+          songId: row.data['song_id'] as int,
+          atSec: row.data['at_sec'] as int,
+          msPlayed: (row.data['ms_played'] as num?)?.toInt() ?? 0,
+          completed: (row.data['completed'] as num?)?.toInt() == 1,
+        ),
+    ];
+  }
+
+  /// What each of [songIds] refers to. Ids nothing knows are left out.
+  ///
+  /// The library's own tags first (the user may have corrected them), then what
+  /// was noted at play time, then the streamed catalogue, which names plays
+  /// from before names were noted.
+  Future<Map<int, TrackName>> trackNames(Set<int> songIds) async {
+    if (songIds.isEmpty) return const {};
+    final names = <int, TrackName>{};
+
+    final ids = songIds.toList();
+    for (var from = 0; from < ids.length; from += 500) {
+      final chunk = ids.sublist(from, min(from + 500, ids.length));
+      final rows = await _db.customSelect(
+        'SELECT id, data, title, artist, genre, duration FROM songs '
+        'WHERE id IN (${List.filled(chunk.length, '?').join(',')})',
+        variables: [for (final id in chunk) Variable<int>(id)],
+      ).get();
+      for (final row in rows) {
+        names[row.data['id'] as int] = TrackName(
+          title: row.data['title'] as String? ?? '',
+          artist: row.data['artist'] as String?,
+          genre: row.data['genre'] as String?,
+          durationMs: (row.data['duration'] as num?)?.toInt() ?? 0,
+          path: row.data['data'] as String?,
+        );
+      }
+    }
+    if (names.length == songIds.length) return names;
+
+    for (final entry in (await metaWithPrefix(_playedKey)).entries) {
+      final id = int.tryParse(entry.key.substring(_playedKey.length));
+      if (id == null || !songIds.contains(id) || names.containsKey(id)) {
+        continue;
+      }
+      final name = _decodePlayed(entry.value);
+      if (name != null) names[id] = name;
+    }
+    for (final track in await streamedTracks()) {
+      if (!songIds.contains(track.songId)) continue;
+      names.putIfAbsent(
+        track.songId,
+        () => TrackName(
+          title: track.title,
+          artist: track.artist,
+          durationMs: track.durationMs,
+          artworkUrl: track.thumbnail,
+        ),
+      );
+    }
+    return names;
+  }
+
+  TrackName? _decodePlayed(String raw) {
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return TrackName(
+        title: map['t'] as String,
+        artist: map['a'] as String?,
+        artworkUrl: map['th'] as String?,
+        durationMs: (map['d'] as num?)?.toInt() ?? 0,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// How each track has actually been listened to.
   ///
   /// Returns song id → ([plays], [skips]). A skip is a play that got less than
   /// [kSkipFraction] of the way through and did not complete; anything with no
-  /// known duration cannot be judged and counts as neither.
-  Future<Map<int, PlayStats>> playStats() async {
+  /// known duration cannot be judged and counts as neither. Only plays from
+  /// [sinceSec] on are counted.
+  Future<Map<int, PlayStats>> playStats({int sinceSec = 0}) async {
     final rows = await _db.customSelect(
       'SELECT e.song_id AS song_id, '
       '  COUNT(*) AS plays, '
@@ -621,8 +777,9 @@ class LibraryRepository {
       '           AND CAST(e.ms_played AS REAL) / s.duration < ? '
       '      THEN 1 ELSE 0 END) AS skips '
       'FROM play_events e JOIN songs s ON s.id = e.song_id '
+      'WHERE e.at_sec >= ? '
       'GROUP BY e.song_id',
-      variables: [Variable<double>(kSkipFraction)],
+      variables: [Variable<double>(kSkipFraction), Variable<int>(sinceSec)],
     ).get();
     return {
       for (final row in rows)
@@ -638,13 +795,13 @@ class LibraryRepository {
   /// Returns song id → set of local hours (0-23). Used to bias a mix towards
   /// what the user actually reaches for at this time of day, which is the part
   /// that stops every day's mix being the same one.
-  Future<Map<int, Set<int>>> playHours() async {
-    final rows = await _db
-        .customSelect(
-          "SELECT song_id, CAST(strftime('%H', at_sec, 'unixepoch', 'localtime') "
-          'AS INTEGER) AS hour FROM play_events GROUP BY song_id, hour',
-        )
-        .get();
+  Future<Map<int, Set<int>>> playHours({int sinceSec = 0}) async {
+    final rows = await _db.customSelect(
+      "SELECT song_id, CAST(strftime('%H', at_sec, 'unixepoch', 'localtime') "
+      'AS INTEGER) AS hour FROM play_events WHERE at_sec >= ? '
+      'GROUP BY song_id, hour',
+      variables: [Variable<int>(sinceSec)],
+    ).get();
     final out = <int, Set<int>>{};
     for (final row in rows) {
       final id = row.data['song_id'] as int;
@@ -852,13 +1009,20 @@ class LibraryRepository {
   /// Listening stats for tracks outside the songs table, judged against the
   /// durations given (song id → ms) — [playStats] joins on `songs` and so
   /// cannot see them.
-  Future<Map<int, PlayStats>> playStatsFor(Map<int, int> durationsMs) async {
+  Future<Map<int, PlayStats>> playStatsFor(
+    Map<int, int> durationsMs, {
+    int sinceSec = 0,
+  }) async {
     if (durationsMs.isEmpty) return const {};
     final ids = durationsMs.keys.toList();
     final rows = await _db.customSelect(
       'SELECT song_id, ms_played, completed FROM play_events '
-      'WHERE song_id IN (${List.filled(ids.length, '?').join(',')})',
-      variables: [for (final id in ids) Variable<int>(id)],
+      'WHERE song_id IN (${List.filled(ids.length, '?').join(',')}) '
+      'AND at_sec >= ?',
+      variables: [
+        for (final id in ids) Variable<int>(id),
+        Variable<int>(sinceSec),
+      ],
     ).get();
     final plays = <int, int>{};
     final skips = <int, int>{};
